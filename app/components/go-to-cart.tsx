@@ -1,7 +1,7 @@
 "use client"
 const GoToCart = () => {
   return (
-    <div className="w-[60%] mx-auto">
+    <div className="mx-5">
       {" "}
       <button
         onClick={() => (window.location.href = "/cart")}
