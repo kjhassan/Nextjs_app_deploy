@@ -1,4 +1,3 @@
-import { query } from "./db";
 import { getProductById } from "./products";
 
 type CartItem = {
@@ -13,27 +12,38 @@ type CartItem = {
   } | null;
 };
 
+// In-memory cart state (non-persistent; resets on server restart)
+const cart = new Map<
+  number,
+  { id: number; productId: number; quantity: number; createdAt: number }
+>();
+let nextId = 1;
+
 export async function getCart(): Promise<CartItem[]> {
-  const res = await query(
-    `SELECT ci.id, ci.product_id, ci.quantity,
-            p.name, p.price, p.image
-     FROM cart_items ci
-     JOIN products p ON p.id = ci.product_id
-     ORDER BY ci.created_at DESC`
+  const items = Array.from(cart.values()).sort(
+    (a, b) => b.createdAt - a.createdAt
   );
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return res.rows.map((r: any) => ({
-    id: r.id,
-    productId: r.product_id,
-    quantity: r.quantity,
-    product: {
-      id: r.product_id,
-      name: r.name,
-      price: Number(r.price),
-      image: r.image,
-    },
-  }));
+  const mapped = await Promise.all(
+    items.map(async (item) => {
+      const product = await getProductById(item.productId);
+      return {
+        id: item.id,
+        productId: item.productId,
+        quantity: item.quantity,
+        product: product
+          ? {
+              id: product.id,
+              name: product.name,
+              price: product.price,
+              image: product.image,
+            }
+          : null,
+      };
+    })
+  );
+
+  return mapped;
 }
 
 /**
@@ -50,24 +60,20 @@ export async function addToCartServer(productIdRaw: string | number, qty = 1) {
   const prod = await getProductById(productId);
   if (!prod) throw new Error("Product not found");
 
-  // update existing row or insert
-  const existing = await query(
-    `SELECT id, quantity FROM cart_items WHERE product_id = $1 LIMIT 1`,
-    [productId]
-  );
-
-  if (existing.rowCount && existing.rowCount > 0) {
-    const id = existing.rows[0].id;
-    const current = existing.rows[0].quantity;
-    await query(`UPDATE cart_items SET quantity = $1 WHERE id = $2`, [
-      current + qty,
-      id,
-    ]);
+  // update existing item or insert new
+  const existing = cart.get(productId);
+  if (existing) {
+    cart.set(productId, {
+      ...existing,
+      quantity: existing.quantity + qty,
+    });
   } else {
-    await query(
-      `INSERT INTO cart_items (product_id, quantity) VALUES ($1, $2)`,
-      [productId, qty]
-    );
+    cart.set(productId, {
+      id: nextId++,
+      productId,
+      quantity: qty,
+      createdAt: Date.now(),
+    });
   }
 
   return getCart();
@@ -80,7 +86,7 @@ export async function removeFromCartServer(productIdRaw: string | number) {
   const productId = Number(productIdRaw);
   if (!Number.isInteger(productId) || productId <= 0) return getCart();
 
-  await query(`DELETE FROM cart_items WHERE product_id = $1`, [productId]);
+  cart.delete(productId);
   return getCart();
 }
 
@@ -88,6 +94,6 @@ export async function removeFromCartServer(productIdRaw: string | number) {
  * clearCartServer() - remove all cart items
  */
 export async function clearCartServer() {
-  await query(`DELETE FROM cart_items`);
+  cart.clear();
   return getCart();
 }
